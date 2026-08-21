@@ -20,11 +20,16 @@ const VideoCanvas = forwardRef<HTMLDivElement>(function VideoCanvas(_, ref) {
     right: FrameSet;
   } | null>(null);
   const [videosLoaded, setVideosLoaded] = useState(0);
+  // If pre-decoding fails or takes too long (flaky connection, unusual
+  // browser restriction, etc.), fall back to plain streamed autoplay
+  // rather than leaving the hero blank forever.
+  const [extractionFailed, setExtractionFailed] = useState(false);
 
   const isTouch = useMediaQuery("(pointer: coarse)");
   const prefersReducedMotion = useMediaQuery(
     "(prefers-reduced-motion: reduce)"
   );
+  const useSimpleVideo = isTouch || extractionFailed;
 
   // --- Desktop: pre-decode both clips into image sequences. ---
   //
@@ -43,10 +48,19 @@ const VideoCanvas = forwardRef<HTMLDivElement>(function VideoCanvas(_, ref) {
     Promise.all([
       extractVideoFrames(LEFT_VIDEO_URL),
       extractVideoFrames(RIGHT_VIDEO_URL),
-    ]).then(([left, right]) => {
-      if (cancelled) return;
-      setFrameSets({ left: { frames: left.frames }, right: { frames: right.frames } });
-    });
+    ])
+      .then(([left, right]) => {
+        if (cancelled) return;
+        setFrameSets({
+          left: { frames: left.frames },
+          right: { frames: right.frames },
+        });
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        console.error("Video frame extraction failed, falling back:", err);
+        setExtractionFailed(true);
+      });
 
     return () => {
       cancelled = true;
@@ -149,11 +163,12 @@ const VideoCanvas = forwardRef<HTMLDivElement>(function VideoCanvas(_, ref) {
     };
   }, [isTouch, frameSets]);
 
-  // --- Touch/mobile: simple alternating autoplay, streamed directly. ---
-  // No scrubbing happens here, so the keyframe-sparsity problem above
-  // never comes up and there's no need to pre-decode anything.
+  // --- Touch/mobile (and the pre-decode-failed fallback): simple
+  // alternating autoplay, streamed directly. No scrubbing happens here, so
+  // the keyframe-sparsity problem above never comes up and there's no need
+  // to pre-decode anything.
   useEffect(() => {
-    if (!isTouch) return;
+    if (!useSimpleVideo) return;
     const left = leftVideoRef.current;
     const right = rightVideoRef.current;
     if (!left || !right) return;
@@ -194,10 +209,10 @@ const VideoCanvas = forwardRef<HTMLDivElement>(function VideoCanvas(_, ref) {
       left.pause();
       right.pause();
     };
-  }, [isTouch, prefersReducedMotion]);
+  }, [useSimpleVideo, prefersReducedMotion]);
 
   useEffect(() => {
-    if (!isTouch) return;
+    if (!useSimpleVideo) return;
     const left = leftVideoRef.current;
     const right = rightVideoRef.current;
     if (!left || !right) return;
@@ -208,9 +223,9 @@ const VideoCanvas = forwardRef<HTMLDivElement>(function VideoCanvas(_, ref) {
       left.removeEventListener("loadeddata", markLoaded);
       right.removeEventListener("loadeddata", markLoaded);
     };
-  }, [isTouch]);
+  }, [useSimpleVideo]);
 
-  const ready = isTouch ? videosLoaded >= 2 : frameSets !== null;
+  const ready = useSimpleVideo ? videosLoaded >= 2 : frameSets !== null;
 
   return (
     <div
@@ -220,13 +235,13 @@ const VideoCanvas = forwardRef<HTMLDivElement>(function VideoCanvas(_, ref) {
       style={{ opacity: ready ? 1 : 0, transition: "opacity 0.3s ease" }}
     >
       <div ref={containerRef} className="absolute inset-0">
-        {!isTouch && (
+        {!useSimpleVideo && (
           <canvas
             ref={canvasRef}
             className="absolute inset-0 w-full h-full"
           />
         )}
-        {isTouch && (
+        {useSimpleVideo && (
           <>
             <video
               ref={leftVideoRef}

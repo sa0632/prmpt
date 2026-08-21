@@ -16,6 +16,14 @@
  * "background media" (to save power) regardless of size or position, even
  * when actually attached to the page — and that suspension silently kills
  * a play-through capture loop. Seeking triggers no such restriction.
+ *
+ * Runs against a local blob copy, not the live URL: on localhost the whole
+ * clip is already warm in cache, so seeking during extraction looks free —
+ * but on a real connection (e.g. the deployed site), every seek that isn't
+ * already buffered pays a fresh network round-trip to fetch that byte
+ * range, and 70+ sequential round-trips is exactly the kind of thing that
+ * looks like "it's just not loading". Downloading the clip once up front
+ * turns every later seek into a local, no-network operation.
  */
 
 interface VideoFrames {
@@ -25,10 +33,24 @@ interface VideoFrames {
   duration: number;
 }
 
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string) {
+  return Promise.race([
+    promise,
+    new Promise<T>((_, reject) =>
+      setTimeout(() => reject(new Error(`${label} timed out`)), ms)
+    ),
+  ]);
+}
+
 export async function extractVideoFrames(
   url: string,
   { fps = 15, maxFrames = 72 }: { fps?: number; maxFrames?: number } = {}
 ): Promise<VideoFrames> {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`Failed to fetch ${url}: ${response.status}`);
+  const blob = await response.blob();
+  const blobUrl = URL.createObjectURL(blob);
+
   const video = document.createElement("video");
   video.muted = true;
   video.playsInline = true;
@@ -43,49 +65,62 @@ export async function extractVideoFrames(
   video.style.height = "2px";
   document.body.appendChild(video);
 
-  video.src = url;
+  try {
+    video.src = blobUrl;
 
-  await new Promise<void>((resolve, reject) => {
-    video.addEventListener("loadedmetadata", () => resolve(), { once: true });
-    video.addEventListener("error", () => reject(video.error), {
-      once: true,
-    });
-  });
+    await withTimeout(
+      new Promise<void>((resolve, reject) => {
+        video.addEventListener("loadedmetadata", () => resolve(), {
+          once: true,
+        });
+        video.addEventListener("error", () => reject(video.error), {
+          once: true,
+        });
+      }),
+      15000,
+      "loadedmetadata"
+    );
 
-  const width = video.videoWidth;
-  const height = video.videoHeight;
-  const duration = video.duration;
-  const frameCount = Math.max(
-    2,
-    Math.min(maxFrames, Math.round(duration * fps))
-  );
+    const width = video.videoWidth;
+    const height = video.videoHeight;
+    const duration = video.duration;
+    const frameCount = Math.max(
+      2,
+      Math.min(maxFrames, Math.round(duration * fps))
+    );
 
-  const seekTo = (time: number) =>
-    new Promise<void>((resolve) => {
-      const onSeeked = () => {
-        video.removeEventListener("seeked", onSeeked);
-        resolve();
-      };
-      video.addEventListener("seeked", onSeeked);
-      video.currentTime = time;
-    });
+    const seekTo = (time: number) =>
+      withTimeout(
+        new Promise<void>((resolve) => {
+          const onSeeked = () => {
+            video.removeEventListener("seeked", onSeeked);
+            resolve();
+          };
+          video.addEventListener("seeked", onSeeked);
+          video.currentTime = time;
+        }),
+        5000,
+        "seek"
+      );
 
-  const frames: ImageBitmap[] = [];
-  for (let i = 0; i < frameCount; i++) {
-    const t = (i / (frameCount - 1)) * duration;
-    await seekTo(Math.min(t, duration - 0.01));
-    try {
-      frames.push(await createImageBitmap(video));
-    } catch {
-      // skip an unreadable frame rather than aborting the whole capture
+    const frames: ImageBitmap[] = [];
+    for (let i = 0; i < frameCount; i++) {
+      const t = (i / (frameCount - 1)) * duration;
+      await seekTo(Math.min(t, duration - 0.01));
+      try {
+        frames.push(await createImageBitmap(video));
+      } catch {
+        // skip an unreadable frame rather than aborting the whole capture
+      }
     }
+
+    return { frames, width, height, duration };
+  } finally {
+    video.removeAttribute("src");
+    video.load();
+    video.remove();
+    URL.revokeObjectURL(blobUrl);
   }
-
-  video.removeAttribute("src");
-  video.load();
-  video.remove();
-
-  return { frames, width, height, duration };
 }
 
 /** Draws `bitmap` into `ctx` scaled/cropped like CSS `object-fit: cover`. */
