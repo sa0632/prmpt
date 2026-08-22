@@ -8,7 +8,17 @@ interface FrameSet {
   frames: ImageBitmap[];
 }
 
-const VideoCanvas = forwardRef<HTMLDivElement>(function VideoCanvas(_, ref) {
+interface VideoCanvasProps {
+  /** Fires once, the moment the hero is ready to be shown. */
+  onReady?: () => void;
+  /** Fires with 0-100 as the hero's assets load. */
+  onProgress?: (percent: number) => void;
+}
+
+const VideoCanvas = forwardRef<HTMLDivElement, VideoCanvasProps>(function VideoCanvas(
+  { onReady, onProgress },
+  ref
+) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const leftVideoRef = useRef<HTMLVideoElement>(null);
@@ -31,6 +41,12 @@ const VideoCanvas = forwardRef<HTMLDivElement>(function VideoCanvas(_, ref) {
   );
   const useSimpleVideo = isTouch || extractionFailed;
 
+  // Latest onProgress in a ref so the extraction effect below can read it
+  // without restarting the (expensive, one-time) decode whenever the parent
+  // re-renders and passes a new function identity.
+  const onProgressRef = useRef(onProgress);
+  onProgressRef.current = onProgress;
+
   // --- Desktop: pre-decode both clips into image sequences. ---
   //
   // Scrubbing a <video> by setting currentTime is only fast right next to
@@ -45,9 +61,21 @@ const VideoCanvas = forwardRef<HTMLDivElement>(function VideoCanvas(_, ref) {
     if (isTouch) return;
     let cancelled = false;
 
+    // Decode progress across both clips, combined into one 0-100 figure.
+    const decodeProgress = { left: 0, right: 0 };
+    const reportProgress = (side: "left" | "right", done: number, total: number) => {
+      decodeProgress[side] = total > 0 ? done / total : 0;
+      const combined = (decodeProgress.left + decodeProgress.right) / 2;
+      onProgressRef.current?.(Math.round(combined * 100));
+    };
+
     Promise.all([
-      extractVideoFrames(LEFT_VIDEO_URL),
-      extractVideoFrames(RIGHT_VIDEO_URL),
+      extractVideoFrames(LEFT_VIDEO_URL, {
+        onFrame: (done, total) => reportProgress("left", done, total),
+      }),
+      extractVideoFrames(RIGHT_VIDEO_URL, {
+        onFrame: (done, total) => reportProgress("right", done, total),
+      }),
     ])
       .then(([left, right]) => {
         if (cancelled) return;
@@ -225,7 +253,26 @@ const VideoCanvas = forwardRef<HTMLDivElement>(function VideoCanvas(_, ref) {
     };
   }, [useSimpleVideo]);
 
+  // Report simple-video progress from its own effect (not from inside the
+  // setVideosLoaded updater above) — calling another component's setState
+  // from within a state updater fires while React is still mid-render,
+  // which is exactly what "Cannot update a component while rendering a
+  // different component" warns about.
+  useEffect(() => {
+    if (!useSimpleVideo) return;
+    onProgressRef.current?.(Math.round((videosLoaded / 2) * 100));
+  }, [useSimpleVideo, videosLoaded]);
+
   const ready = useSimpleVideo ? videosLoaded >= 2 : frameSets !== null;
+
+  // Fire onReady exactly once, the first time the hero has something to show.
+  const hasFiredReadyRef = useRef(false);
+  useEffect(() => {
+    if (ready && !hasFiredReadyRef.current) {
+      hasFiredReadyRef.current = true;
+      onReady?.();
+    }
+  }, [ready, onReady]);
 
   return (
     <div

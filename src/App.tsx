@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import gsap from "gsap";
 import { useGSAP } from "@gsap/react";
 
@@ -12,11 +12,14 @@ import VideoCanvas from "./components/VideoCanvas";
 import WhiteOverlay from "./components/WhiteOverlay";
 import Footer from "./components/Footer";
 import GalleryPanel, { type GalleryCardRefs } from "./components/GalleryPanel";
+import LoadingScreen from "./components/LoadingScreen";
 import { CIRCLE_SYMBOLS } from "./lib/assets";
 
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
 
 export default function App() {
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadProgress, setLoadProgress] = useState(0);
   const spacerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -30,6 +33,17 @@ export default function App() {
   const maxScrollRef = useRef(0);
   const lastSymbolChangeRef = useRef(0);
   const lastScrollYRef = useRef(-1);
+
+  // Keep the page pinned in place while the loading screen is up, so there's
+  // nothing to scroll past before the hero is actually ready to show.
+  useEffect(() => {
+    if (!isLoading) return;
+    const { overflow } = document.body.style;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = overflow;
+    };
+  }, [isLoading]);
 
   // Recompute spacer / scrollable height whenever gallery content changes size.
   useEffect(() => {
@@ -147,13 +161,18 @@ export default function App() {
       className="relative bg-white"
       style={{ userSelect: "none", height: "500vh" }}
     >
+      <LoadingScreen visible={isLoading} progress={loadProgress} />
       <CustomCursor />
       <Logo />
       <Caption />
       <HeaderNav />
       <ProductInfo ref={outroInfoRef} />
       <ViewButton ref={outroBuyRef} />
-      <VideoCanvas ref={canvasRef} />
+      <VideoCanvas
+        ref={canvasRef}
+        onReady={() => setIsLoading(false)}
+        onProgress={setLoadProgress}
+      />
       <WhiteOverlay ref={outroOverlayRef} />
       <Footer ref={outroFooterRef} />
       <GalleryPanel

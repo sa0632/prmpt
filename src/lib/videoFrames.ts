@@ -44,7 +44,16 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string) {
 
 export async function extractVideoFrames(
   url: string,
-  { fps = 15, maxFrames = 72 }: { fps?: number; maxFrames?: number } = {}
+  {
+    fps = 15,
+    maxFrames = 72,
+    onFrame,
+  }: {
+    fps?: number;
+    maxFrames?: number;
+    /** Called after each frame is decoded, with (framesDone, framesTotal). */
+    onFrame?: (done: number, total: number) => void;
+  } = {}
 ): Promise<VideoFrames> {
   const response = await fetch(url);
   if (!response.ok) throw new Error(`Failed to fetch ${url}: ${response.status}`);
@@ -112,6 +121,7 @@ export async function extractVideoFrames(
       } catch {
         // skip an unreadable frame rather than aborting the whole capture
       }
+      onFrame?.(i + 1, frameCount);
     }
 
     return { frames, width, height, duration };
